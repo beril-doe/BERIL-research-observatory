@@ -2,11 +2,11 @@
 ## Short-short version for dev re-deployment
 1. Build Dockerfile with command (from repo root):  
 ```
-  docker build \  
-  -t registry.nersc.gov/kbase/beril-openviking:develop \  
-  --platform linux/amd64 \  
-  --push \  
-  knowledge/openviking/
+docker build \  
+-t registry.nersc.gov/kbase/beril-openviking:develop \  
+--platform linux/amd64 \  
+--push \  
+knowledge/openviking/
 ```
 2. Make sure secrets are set / updated.
 3. Redeploy the knowledge-engine/beril-open-viking container.
