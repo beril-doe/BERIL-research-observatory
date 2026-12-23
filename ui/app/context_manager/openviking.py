@@ -859,10 +859,18 @@ class OpenVikingManager(ContextManager):
                 statuses[task_id] = (INGEST_EXPIRED, None)
                 continue
             raw = str(task.get("status") or "").lower()
-            statuses[task_id] = (
-                _OV_STATUS_MAP.get(raw, INGEST_UNKNOWN),
-                task.get("error"),
-            )
+            status = _OV_STATUS_MAP.get(raw, INGEST_UNKNOWN)
+            error = task.get("error")
+            # A completed task can still have ingested only part of what it
+            # was given (0.5.5+: a directory whose files partly failed to
+            # parse). BERIL submits one file at a time, which the store does
+            # not report this way today; if it ever does, it did not land.
+            result = task.get("result")
+            if status == INGEST_COMPLETED and isinstance(result, dict) and (
+                result.get("status") == "partial" or result.get("import_complete") is False
+            ):
+                status, error = INGEST_FAILED, "only partly ingested"
+            statuses[task_id] = (status, error)
         return statuses
 
     async def _insert_one(

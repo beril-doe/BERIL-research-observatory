@@ -25,7 +25,7 @@ dependencies = [
     # (knowledge/openviking/Dockerfile): the server forbids unknown request
     # fields and the SDK forwards every field it declares. Keep identical to the
     # pin in the root pyproject.toml.
-    "openviking_sdk==0.1.12",
+    "openviking_sdk==0.1.25",
     "psycopg2-binary>=2.9.0",
     "pydantic-settings>=2.5.2",
     "pydantic>=2.11.0",

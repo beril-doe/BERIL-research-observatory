@@ -23,14 +23,25 @@ REMOTE_HINT = (
 )
 
 
-def create_client(config: ContextConfig) -> Any:
+# The per-request timeout for an ingest's client. An ingest waits for the
+# store's queues to drain (``wait_processed`` → ``/system/wait``), which has no
+# timeout of its own and can take minutes, so the HTTP timeout is the only
+# bound. SDK 0.1.12 gave that wait its own 600s; SDK 0.1.25 uses the client's
+# ordinary timeout (180s by openviking's default). This restores 600s for
+# ingests only, so an interactive query still gives up at the default.
+INGEST_TIMEOUT_SECONDS = 600.0
+
+
+def create_client(config: ContextConfig, *, timeout: float | None = None) -> Any:
+    """A connected OpenViking client. ``timeout`` (seconds per request)
+    defaults to openviking's own; ingests pass :data:`INGEST_TIMEOUT_SECONDS`."""
     import openviking as ov
 
     _ensure_reachable(config.openviking_url)
-    client = ov.SyncHTTPClient(
-        url=config.openviking_url,
-        api_key=config.openviking_api_key,
-    )
+    kwargs: dict[str, Any] = {"url": config.openviking_url, "api_key": config.openviking_api_key}
+    if timeout is not None:
+        kwargs["timeout"] = timeout
+    client = ov.SyncHTTPClient(**kwargs)
     client.initialize()
     return client
 

@@ -137,3 +137,29 @@ def test_format_diagnosis_shows_remedy_and_server_meta():
     assert "NO API KEY" in text
     assert "do X" in text
     assert "version 0.4.15" in text
+
+
+# --- create_client timeout -------------------------------------------------
+
+
+def _created(monkeypatch, **kwargs):
+    """The real installed ``SyncHTTPClient`` create_client builds, without a
+    server: reachability and ``initialize`` are stubbed."""
+    import openviking as ov
+
+    monkeypatch.setattr(oc, "_ensure_reachable", lambda url: None)
+    monkeypatch.setattr(ov.SyncHTTPClient, "initialize", lambda self: None)
+    return oc.create_client(_cfg(url="http://127.0.0.1:1933", key="k"), **kwargs)
+
+
+def test_an_ingest_client_waits_long_enough_for_the_queue_to_drain(monkeypatch):
+    """SDK 0.1.25's wait_processed has no timeout of its own: an ingest's
+    client must carry the long one, or a drain past the default is cut off."""
+    client = _created(monkeypatch, timeout=oc.INGEST_TIMEOUT_SECONDS)
+    assert client._async_client._timeout == oc.INGEST_TIMEOUT_SECONDS == 600.0
+
+
+def test_a_query_client_keeps_the_default_timeout(monkeypatch):
+    monkeypatch.delenv("OPENVIKING_TIMEOUT", raising=False)
+    client = _created(monkeypatch)
+    assert client._async_client._timeout < oc.INGEST_TIMEOUT_SECONDS

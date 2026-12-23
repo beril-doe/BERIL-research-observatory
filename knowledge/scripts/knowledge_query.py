@@ -2,7 +2,8 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
-#     "openviking==0.4.22",
+#     "openviking==0.5.10",
+#     "openviking_sdk==0.1.25",
 #     "pyyaml",
 #     "boto3",
 # ]

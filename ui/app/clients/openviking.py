@@ -164,9 +164,11 @@ class OpenVikingClient:
         returns entries of the same shape; ``simple`` keeps only their URIs.
 
         A file lists as itself: its one entry, as its directory's listing would
-        show it. The store refuses to ``ls`` or ``tree`` a file ("not a
-        directory"), but every address a listing returns must be listable in
-        turn — so the refusal is answered with the file's ``stat``.
+        show it, since every address a listing returns must be listable in
+        turn. The store (0.5+) answers ``ls``/``tree`` on a file with the
+        file's whole ``stat`` record; that is trimmed to the listing's fields.
+        A store before 0.5 refused instead ("not a directory"), and the
+        refusal is still answered with the file's ``stat``.
         """
         try:
             if recursive:
@@ -174,19 +176,23 @@ class OpenVikingClient:
                 if node_limit is not None:
                     options["node_limit"] = node_limit
                 entries = await self._client.tree(uri, **options)
+                if (own := _own_file_entry(uri, entries)) is not None:
+                    return _file_listing(own, simple)
                 return [e.get("uri") for e in entries] if simple else entries
             options = {"recursive": False, "simple": simple}
             if node_limit is not None:
                 options["node_limit"] = node_limit
-            return await self._client.ls(uri, **options)
+            entries = await self._client.ls(uri, **options)
+            if (own := _own_file_entry(uri, entries)) is not None:
+                return _file_listing(own, simple)
+            return entries
         except InvalidArgumentError:
             entry = await self._client.stat(uri)
             # Decided by the store's own answer, not the error's wording: a
             # directory refused for some other reason keeps its error.
             if entry.get("isDir"):
                 raise
-            entry = {key: entry.get(key) for key in _LS_ENTRY_FIELDS}
-            return [entry["uri"]] if simple else [entry]
+            return _file_listing(entry, simple)
 
     async def grep(
         self,
@@ -237,8 +243,8 @@ class OpenVikingClient:
         a partial read cannot be checked for byte-exactness.
         """
         result = await self._client.read(uri)
-        # Verified as a plain string against SDK 0.1.12; tolerate an envelope
-        # that wraps it, rather than hashing a dict's repr.
+        # A plain string in SDK 0.1.12 and 0.1.25 (without ``with_meta``);
+        # tolerate an envelope that wraps it, rather than hashing a dict's repr.
         if isinstance(result, dict):
             result = result.get("content")
         return result if isinstance(result, str) else ""
@@ -267,13 +273,13 @@ class OpenVikingClient:
     async def queue_status(self) -> dict:
         """The processing queues' state: ``{is_healthy, has_errors, status}``,
         ``status`` being a text table (pending / in progress / processed / errors
-        per queue). Private in SDK 0.1.12 (``_get_queue_status``), which the
+        per queue). Private in SDK 0.1.12 and 0.1.25 (``_get_queue_status``), which the
         server's own status endpoint uses; there is no public equivalent."""
         return await self._client._get_queue_status()
 
     async def models_status(self) -> dict:
         """The models' state, same shape: VLM and embedding usage tables with
-        each model's last call time. Private in SDK 0.1.12 too."""
+        each model's last call time. Private in the SDK too."""
         return await self._client._get_models_status()
 
     async def get_task(self, task_id: str) -> dict | None:
@@ -313,6 +319,28 @@ class OpenVikingClient:
                 await asyncio.sleep(ADD_RESOURCE_BACKOFF_SECONDS * attempt)
 
 
+def _own_file_entry(uri: str, entries) -> dict | None:
+    """The entry a listing of ``uri`` returns when ``uri`` is a file: the
+    store's one non-directory entry for ``uri`` itself. ``None`` for a
+    directory's listing, even one holding a single file (its entry is the
+    child's ``uri``, not ``uri``)."""
+    if not isinstance(entries, list) or len(entries) != 1:
+        return None
+    entry = entries[0]
+    if not isinstance(entry, dict) or entry.get("isDir"):
+        return None
+    if str(entry.get("uri") or "").rstrip("/") != uri.rstrip("/"):
+        return None
+    return entry
+
+
+def _file_listing(entry: dict, simple: bool) -> list:
+    """A file's listing of itself, in the listing's shape: its URI when
+    ``simple``, else its entry trimmed to :data:`_LS_ENTRY_FIELDS`."""
+    trimmed = {key: entry.get(key) for key in _LS_ENTRY_FIELDS}
+    return [trimmed["uri"]] if simple else [trimmed]
+
+
 def _admin_headers() -> dict[str, str]:
     return {"Authorization": f"Bearer {get_settings().ov_admin_key}"}
 
@@ -340,12 +368,12 @@ def _parse_result(response: httpx.Response) -> dict:
     raise OpenVikingError(message, status_code=response.status_code, code=code)
 
 
-# The store version the pinned SDK (openviking_sdk 0.1.12) is written for. The
+# The store version the pinned SDK (openviking_sdk 0.1.25) is written for. The
 # store refuses request fields it does not know (extra="forbid"), so a store
-# older than this rejects some of BERIL's requests — prod ran 0.4.15 against
-# this SDK and every ``read_content`` find failed. Pinned to the root
-# pyproject's ``openviking==`` by a test.
-EXPECTED_STORE_VERSION = "0.4.22"
+# older than this may reject some of BERIL's requests: prod once ran 0.4.15
+# against SDK 0.1.12, and every ``read_content`` find failed. Pinned to the
+# root pyproject's ``openviking==`` by a test.
+EXPECTED_STORE_VERSION = "0.5.10"
 
 
 def _version_tuple(version: str) -> tuple[int, ...]:

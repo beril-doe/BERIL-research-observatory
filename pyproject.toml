@@ -15,9 +15,10 @@ dependencies = [
   # SDK forwards every field it declares — so an SDK newer than the server
   # breaks, while a newer server tolerates an older SDK. Keep these two pins at
   # a matching pair, upgrade the server first, and keep the SDK pin identical
-  # to ui/pyproject.toml so both projects resolve the same version.
-  "openviking==0.4.22",
-  "openviking_sdk==0.1.12",
+  # to ui/pyproject.toml so both projects resolve the same version. The server
+  # pin must match knowledge/openviking/Dockerfile.
+  "openviking==0.5.10",
+  "openviking_sdk==0.1.25",
   "pyyaml",
   "rich",
 ]
@@ -31,6 +32,13 @@ dev = [
 
 [project.scripts]
 beril = "beril_cli.cli:main"
+
+[tool.uv]
+# openviking 0.5.10 pins litellm to exactly 1.103.10. The OpenViking image
+# installs a newer litellm over that pin (knowledge/openviking/Dockerfile);
+# this override keeps the local environment on the same version. Change the
+# two together.
+override-dependencies = ["litellm==1.114.1"]
 
 [build-system]
 requires = ["hatchling", "hatch-vcs"]
