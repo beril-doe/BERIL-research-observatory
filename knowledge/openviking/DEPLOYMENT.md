@@ -14,7 +14,13 @@ knowledge/openviking/
 
 ## Longer version for dev deployment choices and such
 ### Dockerfile
-The Dockerfile's pretty simple. It installs a pinned version of OpenViking and the Google-centric LiteLLM adapter (not installed with OpenViking, but needed for Google Cloud Provider (GCP) models).
+The Dockerfile's pretty simple. It installs a pinned version of OpenViking and the Google-centric LiteLLM adapter (not installed with OpenViking, but needed for Google Cloud Provider (GCP) models), plus `libcairo2`, which OpenViking needs to parse SVG files.
+
+LiteLLM is pinned **newer than OpenViking's own pin**: OpenViking 0.5.10 requires exactly `litellm==1.103.10`, and the image installs `litellm==1.114.1` over it, so `pip check` reports a conflict. That is deliberate. The root `pyproject.toml` overrides the same version under `[tool.uv]`; change the two together. After any change to either version, run the embedding + VLM smoke test (`knowledge/scripts/smoke_ingest_openviking.py`) against the new image before deploying. If it fails, go back to OpenViking's own pin.
+
+The image also **uninstalls `orjson`**, which OpenViking 0.5.10 requires. `orjson` up to 3.13.0, the latest release, has an unpatched critical CVE (CVE-2026-120506), and a vulnerability scan flags it. In OpenViking, only the embedded gateway uses `orjson`. The gateway is off by default, and our `ov.conf` has no `gateway` section. Nothing else in the image imports it: the server, the ingest pipeline and the LiteLLM model backends all load without it. So `pip check` reports a second deliberate conflict. Two consequences:
+* If the gateway is ever enabled (`gateway.enabled`), the server will fail at startup with an `ImportError`. Reinstall `orjson` first.
+* Once a fixed `orjson` (newer than 3.13.0) is released, drop the `pip uninstall` line and install the fixed version.
 
 It creates an `openviking` group and `ov` user and sets them to the right SPIN user id for deployment there.
 
@@ -51,10 +57,26 @@ Once these are deployed, OpenViking should be available by calling `https://beri
 {
     "status": "ok",
     "healthy": true,
-    "version": "0.4.22",
+    "version": "0.5.10",
     "auth_mode": "api_key"
 }
 ```
+
+### Upgrading OpenViking
+The server and the BERIL webapp's SDK move as a pair (see the comment in the root `pyproject.toml`). **Deploy the new OpenViking image first, then the webapp.** A newer server accepts the old SDK's requests; a newer SDK against an older server is refused. `GET /api/admin/context/queue` reports `store_version_ok` once the server is new enough.
+
+Upgrading 0.4.22 → 0.5.10:
+1. **Back up the workspace PVC** (`/ov/workspace`) with ingests stopped. There is no supported downgrade; restoring this backup is the rollback.
+2. **Check `ov.conf` in the ConfigMap.** Since 0.5.8, a `${VAR}` that isn't set in the pod stops the server at startup. Before, the text was kept as is. Every variable it references must be in the deployment's environment.
+3. Deploy the image and check `/ov/health` reports `0.5.10`. Existing accounts and user keys carry over; the workspace needs no migration. On first start the server adds a few SQLite files under `_system/` (for example the snapshot log), and an existing file-based task store stays file-based.
+4. Run a non-forced reindex (`POST /api/v1/content/reindex`) to fill in the new per-file `size` field.
+5. Deploy the webapp.
+
+Things that behave differently after the upgrade:
+* Search ranking changed in 0.4.23 (one global recall, no parent-score propagation), so result order and scores differ from 0.4.22.
+* An admin key now sees only its own account's queue and tasks, and queue errors are summarized ("Queue processing error"). Debug a stuck ingest with the root key.
+* `content/read` returns 400 for binary files (PDFs, images); empty or whitespace-only files are refused at ingest.
+* A directory import where some files fail to parse now completes its task with a `partial` result rather than failing. `ingest_context.py` (and the smoke test) check each task after the queue drains: a project or doc that didn't fully land is listed at the end and marked failed in the manifest (an `!ingest-failed` entry), so `--changed` retries it, and the script exits 1. If its sources are deleted first, the next `--changed` still removes what the store holds for it. An old copy under the retired docs root is deleted only once its replacement has landed.
 
 ### Set up accounts on first deployment
 There needs to be two account credentials set on the initial OpenViking deployment.

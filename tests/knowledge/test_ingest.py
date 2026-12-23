@@ -9,6 +9,7 @@ from observatory_context.config import (
     ContextConfig,
 )
 from observatory_context.ingest import (
+    FAILED_INGEST_MARKER,
     MANIFEST_FILENAME,
     ingest_all,
     ingest_changed,
@@ -31,6 +32,7 @@ class FakeClient:
         self.add_options: list[dict | None] = []
         self.removed: list[tuple[str, bool]] = []
         self.wait_count = 0
+        self.task_targets: dict[str, str | None] = {}
 
     def add_resource(
         self,
@@ -43,7 +45,13 @@ class FakeClient:
     ):
         self.added.append((path, to))
         self.add_options.append(options)
-        return {"root_uri": to}
+        # As the real store answers a queued ingest: a task to check later.
+        task_id = f"task-{len(self.task_targets)}"
+        self.task_targets[task_id] = to
+        return {"status": "success", "task_id": task_id, "root_uri": to}
+
+    def get_task(self, task_id: str):
+        return {"status": "completed", "result": {"status": "success"}}
 
     def wait_processed(self):
         self.wait_count += 1
@@ -386,3 +394,186 @@ def test_ingest_changed_removes_retired_docs_only_after_processing(tmp_path: Pat
 
     assert f"add {DOCS_TARGET_URI}pitfalls/" in client.events
     assert client.events.index("wait") < client.events.index(f"rm {legacy_uri}")
+
+
+# --- task outcomes: only a target whose task landed is recorded -------------
+
+_PARTIAL = {
+    "status": "completed",
+    "result": {
+        "status": "partial",
+        "import_complete": False,
+        "failed_files": [{"path": "notebooks/big.ipynb", "error": "parse error"}],
+    },
+}
+
+
+class TaskClient(FakeClient):
+    """Answers ``get_task`` with ``outcomes[target]`` (default: completed,
+    success)."""
+
+    def __init__(self, outcomes: dict | None = None) -> None:
+        super().__init__()
+        self.outcomes = outcomes or {}
+
+    def get_task(self, task_id: str):
+        target = self.task_targets[task_id]
+        return self.outcomes.get(target, super().get_task(task_id))
+
+
+def _saved(config: ContextConfig) -> dict:
+    return json.loads((config.state_dir / MANIFEST_FILENAME).read_text())
+
+
+def _marked_failed(config: ContextConfig, uri: str) -> bool:
+    return FAILED_INGEST_MARKER in _saved(config).get(uri, {})
+
+
+ALPHA = "viking://resources/projects/alpha/"
+BETA = "viking://resources/projects/beta/"
+
+
+def test_a_partly_ingested_project_is_reported_and_not_recorded(tmp_path: Path) -> None:
+    """Regression (OpenViking 0.5.5+): a directory import whose files partly
+    fail to parse completes its task with a "partial" result. Recorded as
+    current, ``--changed`` would never retry it."""
+    write(tmp_path / "projects" / "alpha" / "README.md", "# A\n")
+    write(tmp_path / "projects" / "beta" / "README.md", "# B\n")
+    config = make_config(tmp_path)
+    client = TaskClient({BETA: _PARTIAL})
+
+    failed = ingest_all(config, client)
+
+    assert set(failed) == {BETA}
+    assert "only partly ingested" in failed[BETA] and "notebooks/big.ipynb" in failed[BETA]
+    saved = _saved(config)
+    assert ALPHA in saved and not _marked_failed(config, ALPHA) and _marked_failed(config, BETA)
+
+    # The next --changed run retries beta, and only beta.
+    client.outcomes.clear()
+    client.added.clear()
+    assert ingest_changed(config, client) == {}
+    assert [target for _, target in client.added if target.startswith("viking://resources/projects/")] == [BETA]
+    assert BETA in _saved(config)
+
+
+@pytest.mark.parametrize(
+    ("task", "reason"),
+    [
+        ({"status": "failed", "error": "VLM quota exhausted"}, "VLM quota exhausted"),
+        ({"status": "cancelled"}, "task cancelled"),
+        ({"status": "running"}, "still running"),
+        (None, "no record"),
+    ],
+)
+def test_a_project_whose_task_did_not_complete_is_marked_failed(tmp_path: Path, task, reason) -> None:
+    """Marked failed, not the old entry: the store may now hold the partial
+    copy, and the old entry could match unchanged sources and stop the retry."""
+    write(tmp_path / "projects" / "alpha" / "README.md", "# A changed\n")
+    config = make_config(tmp_path)
+    _seed_manifest(config, {ALPHA: {"README.md": "old"}})
+    client = TaskClient()
+    client.get_task = lambda task_id: task  # type: ignore[method-assign]
+
+    failed = ingest_projects(config, client, ["alpha"])
+
+    assert reason in failed[ALPHA]
+    assert _saved(config)[ALPHA] == {FAILED_INGEST_MARKER: failed[ALPHA]}
+
+
+def test_the_legacy_docs_root_stays_until_every_doc_lands(tmp_path: Path) -> None:
+    """A doc that did not land in the new root may exist only in the old one."""
+    write(tmp_path / "docs" / "pitfalls.md", "# Pitfalls\n")
+    config = make_config(tmp_path)
+    doc = f"{DOCS_TARGET_URI}pitfalls/"
+    client = TaskClient({doc: _PARTIAL})
+
+    failed = ingest_docs(config, client)
+
+    assert set(failed) == {doc}
+    assert (LEGACY_DOCS_TARGET_URI, True) not in client.removed
+    assert _marked_failed(config, doc)
+
+
+def test_an_unchanged_project_that_fails_to_reingest_is_still_retried(tmp_path: Path) -> None:
+    """``--all`` re-ingests a project whose sources match its last good
+    ingest, and the re-ingest ends partial. Restoring the old entry would
+    make it look current, and ``--changed`` would skip it; it is retried."""
+    write(tmp_path / "projects" / "alpha" / "README.md", "# A\n")
+    config = make_config(tmp_path)
+    assert ingest_all(config, TaskClient()) == {}  # a good ingest first
+
+    assert set(ingest_all(config, TaskClient({ALPHA: _PARTIAL}))) == {ALPHA}
+
+    client = TaskClient()
+    assert ingest_changed(config, client) == {}
+    assert [t for _, t in client.added if t.startswith("viking://resources/projects/")] == [ALPHA]
+
+
+def test_a_retired_doc_copy_stays_until_its_replacement_lands(tmp_path: Path) -> None:
+    """``--changed`` removes the old-root copy of a doc only once the new
+    copy has landed; until then the old one may be the only searchable copy,
+    and its entry stays so a later run still removes it."""
+    write(tmp_path / "docs" / "pitfalls.md", "# Pitfalls\n")
+    config = make_config(tmp_path)
+    legacy = f"{LEGACY_DOCS_TARGET_URI}pitfalls/"
+    doc = f"{DOCS_TARGET_URI}pitfalls/"
+    _seed_manifest(config, {legacy: {"x": "1"}})
+
+    client = TaskClient({doc: _PARTIAL})
+    assert set(ingest_changed(config, client)) == {doc}
+    assert (legacy, True) not in client.removed
+    assert legacy in _saved(config) and _marked_failed(config, doc)
+
+    client = TaskClient()
+    assert ingest_changed(config, client) == {}
+    assert (legacy, True) in client.removed
+    assert legacy not in _saved(config) and doc in _saved(config) and not _marked_failed(config, doc)
+
+
+@pytest.mark.parametrize("run", ["all", "docs"])
+def test_stale_retired_doc_entries_wait_for_their_replacement(tmp_path: Path, run) -> None:
+    write(tmp_path / "docs" / "pitfalls.md", "# Pitfalls\n")
+    config = make_config(tmp_path)
+    legacy = f"{LEGACY_DOCS_TARGET_URI}pitfalls/"
+    doc = f"{DOCS_TARGET_URI}pitfalls/"
+    _seed_manifest(config, {legacy: {"x": "1"}})
+    client = TaskClient({doc: _PARTIAL})
+
+    (ingest_all if run == "all" else ingest_docs)(config, client)
+
+    assert client.removed == []  # neither the entry nor the whole old root
+    assert legacy in _saved(config)
+
+
+def test_a_submission_the_store_gave_no_task_for_is_not_recorded(tmp_path: Path) -> None:
+    write(tmp_path / "projects" / "alpha" / "README.md", "# A\n")
+    config = make_config(tmp_path)
+
+    class NoTask(FakeClient):
+        def add_resource(self, path, to=None, **kwargs):
+            super().add_resource(path, to, **kwargs)
+            return {"root_uri": to}
+
+    failed = ingest_projects(config, NoTask(), ["alpha"])
+
+    assert "no task to check" in failed[ALPHA]
+    assert _marked_failed(config, ALPHA)
+
+
+def test_a_failed_project_deleted_before_its_retry_is_still_removed(tmp_path: Path) -> None:
+    """The store may hold part of a failed ingest. If the project is then
+    deleted, the next ``--changed`` must remove that content; a manifest
+    that forgot the target would leave it searchable for good."""
+    import shutil
+
+    write(tmp_path / "projects" / "alpha" / "README.md", "# A\n")
+    config = make_config(tmp_path)
+    assert set(ingest_all(config, TaskClient({ALPHA: _PARTIAL}))) == {ALPHA}
+
+    shutil.rmtree(tmp_path / "projects" / "alpha")
+    client = TaskClient()
+    assert ingest_changed(config, client) == {}
+
+    assert (ALPHA, True) in client.removed
+    assert ALPHA not in _saved(config)

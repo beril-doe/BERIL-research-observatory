@@ -206,7 +206,7 @@ requires-dist = [
     { name = "mcp", specifier = ">=1.0" },
     { name = "nbconvert", specifier = "==7.17.0" },
     { name = "nbformat", specifier = "==5.9.2" },
-    { name = "openviking-sdk", specifier = "==0.1.12" },
+    { name = "openviking-sdk", specifier = "==0.1.25" },
     { name = "psycopg2-binary", specifier = ">=2.9.0" },
     { name = "pydantic", specifier = ">=2.11.0" },
     { name = "pydantic-settings", specifier = ">=2.5.2" },
@@ -1154,14 +1154,14 @@ wheels = [
 
 [[package]]
 name = "openviking-sdk"
-version = "0.1.12"
+version = "0.1.25"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/61/69/53d1dcccf0b81398be13845fe1a81a90c206ed3e71fb5184bb62180005cb/openviking_sdk-0.1.12.tar.gz", hash = "sha256:71537eef51cfe72a6274ce96876e0f456c7da333cfa4ee9eb5218441ff448ded", size = 54071, upload-time = "2026-09-18T10:18:23.854Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d8/ad/7e6b5617ba647f07f52ef900ead2a2bcd5505cec3a14c1ae4dc5ada2c7ce/openviking_sdk-0.1.25.tar.gz", hash = "sha256:d799bf23172a97fda52e123da7cb9f71b8a96bf54266a5ba3f2b3974565069db", size = 76736, upload-time = "2026-12-21T03:19:42.434Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/37/76/2acad2f8a9d3e9db0d0e970a5082c793bd8efe322c42e64e8d03c79884f5/openviking_sdk-0.1.12-py3-none-any.whl", hash = "sha256:6a9465aed4fb43b18d62c5f4617bcd0b200923355f39a5fdaa6e52510d833c54", size = 32734, upload-time = "2026-09-18T10:18:22.486Z" },
+    { url = "https://files.pythonhosted.org/packages/e6/a0/165f5b308cbd247d5fbdd348f5fba38c4784b17e08f7bf7acff7c11b2379/openviking_sdk-0.1.25-py3-none-any.whl", hash = "sha256:047ae1525b9758bbffeceb47f1530f4708ebed25024ef6cdd062a55992b88c3c", size = 54742, upload-time = "2026-12-21T03:19:40.593Z" },
 ]
 
 [[package]]

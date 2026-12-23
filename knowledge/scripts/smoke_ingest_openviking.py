@@ -2,7 +2,8 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
-#     "openviking==0.4.22",
+#     "openviking==0.5.10",
+#     "openviking_sdk==0.1.25",
 #     "pyyaml",
 #     "rich",
 # ]
@@ -21,7 +22,7 @@ from rich.table import Table
 
 from observatory_context.config import ContextConfig
 from observatory_context.ingest import ingest_projects
-from observatory_context.openviking_client import create_client
+from observatory_context.openviking_client import INGEST_TIMEOUT_SECONDS, create_client
 from observatory_context.progress import RichIngestObserver
 from observatory_context.query import _field, _resources
 from observatory_context.selection import project_target_uri
@@ -67,15 +68,21 @@ def main() -> None:
     for project_dir in project_dirs:
         console.print(f"  • {project_dir.name}")
 
-    client = create_client(config)
+    client = create_client(config, timeout=INGEST_TIMEOUT_SECONDS)
     try:
         with RichIngestObserver(console=console) as observer:
-            ingest_projects(
+            failed = ingest_projects(
                 config,
                 client,
                 [project_dir.name for project_dir in project_dirs],
                 observer=observer,
             )
+        # A smoke test that ingested only part of a project has failed, even
+        # if the queries below still find something.
+        if failed:
+            for uri, reason in sorted(failed.items()):
+                console.print(f"[red]Not ingested:[/red] {uri} — {reason}")
+            raise SystemExit(1)
 
         console.print()
         console.print(Rule("[bold green]Query results[/bold green]"))

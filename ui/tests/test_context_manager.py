@@ -243,9 +243,9 @@ _STAT = {
     ids=["central-docs", "project"],
 )
 async def test_listing_a_file_returns_its_own_entry(settings, patched_sdk, uri, recursive):
-    """Regression (ISSUE-07): the store refuses to ``ls`` or ``tree`` a file
-    ("not a directory"), which surfaced as a 502 for addresses ``ls -r`` had
-    just returned. A file lists as itself, in the listing's own shape."""
+    """Regression (ISSUE-07): a store before 0.5 refuses to ``ls`` or ``tree``
+    a file ("not a directory"), which surfaced as a 502 for addresses ``ls -r``
+    had just returned. A file lists as itself, in the listing's own shape."""
     from openviking_sdk.errors import InvalidArgumentError
 
     refused = InvalidArgumentError(f"not a directory: {uri}")
@@ -259,6 +259,40 @@ async def test_listing_a_file_returns_its_own_entry(settings, patched_sdk, uri, 
     patched_sdk.stat.assert_awaited_once_with(uri)
 
     assert await client.list_files(uri, recursive=recursive, simple=True) == [uri]
+
+
+@pytest.mark.parametrize("recursive", [False, True])
+async def test_a_file_the_store_lists_comes_back_in_the_listing_shape(settings, patched_sdk, recursive):
+    """The store (0.5+) answers ``ls``/``tree`` on a file with the file's whole
+    stat record (plus ``rel_path`` from ``tree``); BERIL returns the same
+    trimmed entry it returned when the store refused, and makes no stat call."""
+    uri = _STAT["uri"]  # _FILE_URI is reassigned further down this module
+    store_entry = {**_STAT, "rel_path": "Spark.md", "access": "read"}
+    patched_sdk.ls = AsyncMock(return_value=[store_entry])
+    patched_sdk.tree = AsyncMock(return_value=[store_entry])
+    patched_sdk.stat = AsyncMock()
+    client = await OpenVikingClient.create("user-key")
+
+    listed = await client.list_files(uri, recursive=recursive)
+
+    assert listed == [{k: v for k, v in _STAT.items() if k not in ("isLocked", "id")}]
+    patched_sdk.stat.assert_not_awaited()
+    if recursive:  # simple non-recursive URIs come from the store itself
+        assert await client.list_files(uri, recursive=True, simple=True) == [uri]
+
+
+@pytest.mark.parametrize("recursive", [False, True])
+async def test_a_directory_holding_one_file_lists_the_file_untrimmed(settings, patched_sdk, recursive):
+    """Only the file's own entry is a file listing itself: a directory whose
+    single child is a file keeps the store's entry as it is."""
+    uri = _STAT["uri"]
+    child = {**_STAT, "uri": uri}
+    directory = uri.rsplit("/", 1)[0]
+    patched_sdk.ls = AsyncMock(return_value=[child])
+    patched_sdk.tree = AsyncMock(return_value=[child])
+    client = await OpenVikingClient.create("user-key")
+
+    assert await client.list_files(directory, recursive=recursive) == [child]
 
 
 async def test_a_directory_the_store_refuses_keeps_its_error(settings, patched_sdk):
@@ -1729,6 +1763,29 @@ async def test_task_statuses_distinguishes_gone_from_unreachable(
     assert out["gone"] == ("expired", None)
     assert out["down"] == ("unknown", None)
     assert out["fine"][0] == "completed"
+
+
+@pytest.mark.parametrize(
+    "result",
+    [{"status": "partial", "import_complete": False, "failed_files": [{"path": "a.md"}]},
+     {"status": "success", "import_complete": False}],
+)
+async def test_a_completed_task_that_ingested_only_part_is_failed(settings, patched_sdk, result):
+    """OpenViking 0.5.5+ completes a task whose import was only partial; the
+    file did not fully land, so it must not read as completed."""
+    patched_sdk.get_task = AsyncMock(return_value={"status": "completed", "result": result})
+    manager = OpenVikingManager(settings, "user-key")
+
+    assert (await manager.task_statuses(["t1"]))["t1"] == ("failed", "only partly ingested")
+
+
+async def test_a_completed_task_with_a_whole_result_is_completed(settings, patched_sdk):
+    patched_sdk.get_task = AsyncMock(
+        return_value={"status": "completed", "result": {"status": "success", "root_uri": "viking://x"}}
+    )
+    manager = OpenVikingManager(settings, "user-key")
+
+    assert (await manager.task_statuses(["t1"]))["t1"] == ("completed", None)
 
 
 async def test_task_statuses_returns_error_detail(settings, patched_sdk):

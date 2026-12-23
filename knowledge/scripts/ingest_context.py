@@ -2,7 +2,8 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
-#     "openviking==0.4.22",
+#     "openviking==0.5.10",
+#     "openviking_sdk==0.1.25",
 #     "httpx",
 #     "pyyaml",
 #     "rich",
@@ -88,7 +89,7 @@ from observatory_context.ingest import (
     ingest_project,
     resolve_project_dir,
 )
-from observatory_context.openviking_client import create_client
+from observatory_context.openviking_client import INGEST_TIMEOUT_SECONDS, create_client
 from observatory_context.progress import RichIngestObserver
 from observatory_context.selection import APPROVAL_GATED_MEMORIES, MEMORY_DIR_NAME
 from observatory_context.staging import stage_project
@@ -347,31 +348,35 @@ def main() -> None:
 
     console = Console()
     started = time.monotonic()
-    client = create_client(config)
+    client = create_client(config, timeout=INGEST_TIMEOUT_SECONDS)
+    failed: dict[str, str] = {}
     try:
         with RichIngestObserver(console=console) as observer:
             if args.all:
-                ingest_all(config, client, observer=observer, limit=args.limit)
+                failed = ingest_all(config, client, observer=observer, limit=args.limit)
             elif args.changed:
-                ingest_changed(config, client, observer=observer, limit=args.limit)
+                failed = ingest_changed(config, client, observer=observer, limit=args.limit)
             elif args.project is not None:
-                ingest_project(config, client, args.project, observer=observer)
+                failed = ingest_project(config, client, args.project, observer=observer)
             elif args.docs:
-                ingest_docs(config, client, observer=observer)
+                failed = ingest_docs(config, client, observer=observer)
         elapsed = time.monotonic() - started
         is_healthy = bool(client.is_healthy()) if hasattr(client, "is_healthy") else True
-        summary_style = "green" if is_healthy else "red"
+        summary_style = "green" if is_healthy and not failed else "red"
+        lines = [f"Ingest finished in {elapsed:0.1f}s — server healthy: {is_healthy}"]
+        if failed:
+            # Marked failed in the manifest, so `--changed` retries them.
+            lines.append(f"{len(failed)} target(s) did not land; re-run with --changed to retry:")
+            lines += [f"  {uri} — {reason}" for uri, reason in sorted(failed.items())]
         console.print(
-            Panel.fit(
-                f"Ingest finished in {elapsed:0.1f}s — server healthy: {is_healthy}",
-                title="Done",
-                border_style=summary_style,
-            )
+            Panel.fit("\n".join(lines), title="Done", border_style=summary_style)
         )
     finally:
         close = getattr(client, "close", None)
         if close:
             close()
+    if failed:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

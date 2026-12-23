@@ -4454,8 +4454,9 @@ def test_expected_store_version_matches_the_pinned_server():
 
 @pytest.mark.parametrize(
     ("version", "ok"),
-    [("0.4.22", True), ("0.4.23", True), ("0.5.0", True), ("0.4.15", False),
-     ("0.4.9", False), (None, False), ("", False)],
+    [("0.5.10", True), ("0.5.11", True), ("0.6.0", True), ("0.5.10.1", True),
+     ("0.5.9", False), ("0.5.4.1", False), ("0.4.22", False), ("0.4.15", False),
+     (None, False), ("", False)],
 )
 def test_store_version_ok(version, ok):
     from app.clients.openviking import store_version_ok
@@ -4484,7 +4485,7 @@ async def test_startup_logs_an_old_store_loudly(caplog):
     assert any(r.levelname == "ERROR" and "0.4.15" in r.getMessage() for r in caplog.records)
 
     caplog.clear()
-    with patch("app.clients.openviking.ov_health", AsyncMock(return_value={"version": "0.4.22"})):
+    with patch("app.clients.openviking.ov_health", AsyncMock(return_value={"version": "0.5.10"})):
         await _check_store_version()
     assert not any(r.levelname == "ERROR" for r in caplog.records)
 
